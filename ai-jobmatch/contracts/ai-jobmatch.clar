@@ -211,3 +211,109 @@
         (ok true)
     )
 )
+
+;; Add ratings and reviews map
+(define-map ratings
+    {job-id: uint, rater: principal}
+    {
+        rating: uint,
+        review: (string-ascii 500),
+        timestamp: uint
+    }
+)
+
+;; Rate completed job (poster rates worker)
+;; #[allow(unchecked_data)]
+(define-public (rate-worker (job-id uint) (rating uint) (review (string-ascii 500)))
+    (let
+        ((job (unwrap! (map-get? jobs job-id) err-not-found)))
+        (asserts! (is-eq tx-sender (get poster job)) err-not-authorized)
+        (asserts! (is-eq (get status job) "completed") err-invalid-status)
+        (asserts! (<= rating u5) (err u600))
+        (asserts! (>= rating u1) (err u601))
+        (map-set ratings {job-id: job-id, rater: tx-sender}
+            {
+                rating: rating,
+                review: review,
+                timestamp: stacks-block-height
+            })
+        (ok true)
+    )
+)
+
+;; Rate completed job (worker rates poster)
+;; #[allow(unchecked_data)]
+(define-public (rate-poster (job-id uint) (rating uint) (review (string-ascii 500)))
+    (let
+        ((job (unwrap! (map-get? jobs job-id) err-not-found)))
+        (asserts! (is-eq (some tx-sender) (get assigned-to job)) err-not-authorized)
+        (asserts! (is-eq (get status job) "completed") err-invalid-status)
+        (asserts! (<= rating u5) (err u600))
+        (asserts! (>= rating u1) (err u601))
+        (map-set ratings {job-id: job-id, rater: tx-sender}
+            {
+                rating: rating,
+                review: review,
+                timestamp: stacks-block-height
+            })
+        (ok true)
+    )
+)
+
+;; Get rating
+(define-read-only (get-rating (job-id uint) (rater principal))
+    (map-get? ratings {job-id: job-id, rater: rater})
+)
+
+;; Dispute management
+(define-map disputes
+    uint
+    {
+        job-id: uint,
+        initiator: principal,
+        reason: (string-ascii 500),
+        status: (string-ascii 20),
+        timestamp: uint
+    }
+)
+
+(define-data-var dispute-id-nonce uint u0)
+
+;; Create dispute
+;; #[allow(unchecked_data)]
+(define-public (create-dispute (job-id uint) (reason (string-ascii 500)))
+    (let
+        ((job (unwrap! (map-get? jobs job-id) err-not-found))
+         (new-dispute-id (var-get dispute-id-nonce)))
+        (asserts! (is-eq (get status job) "in-progress") err-invalid-status)
+        (asserts! (or (is-eq tx-sender (get poster job)) 
+                      (is-eq (some tx-sender) (get assigned-to job))) err-not-authorized)
+        (map-set disputes new-dispute-id
+            {
+                job-id: job-id,
+                initiator: tx-sender,
+                reason: reason,
+                status: "open",
+                timestamp: stacks-block-height
+            })
+        (var-set dispute-id-nonce (+ new-dispute-id u1))
+        (ok new-dispute-id)
+    )
+)
+
+;; Resolve dispute (owner only)
+(define-public (resolve-dispute (dispute-id uint) (resolution (string-ascii 20)))
+    (let
+        ((dispute (unwrap! (map-get? disputes dispute-id) err-not-found)))
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (asserts! (is-eq (get status dispute) "open") err-invalid-status)
+        (map-set disputes dispute-id
+            (merge dispute {status: resolution}))
+        (ok true)
+    )
+)
+
+;; Get dispute
+(define-read-only (get-dispute (dispute-id uint))
+    (map-get? disputes dispute-id)
+)
