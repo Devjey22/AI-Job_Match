@@ -165,3 +165,49 @@
         (ok true)
     )
 )
+
+;; #[allow(unchecked_data)]
+(define-public (complete-milestone (job-id uint) (milestone-num uint))
+    (let
+        ((job (unwrap! (map-get? jobs job-id) err-not-found)))
+        (asserts! (is-eq (some tx-sender) (get assigned-to job)) err-not-authorized)
+        (asserts! (is-eq (get status job) "in-progress") err-invalid-status)
+        (map-set milestones {job-id: job-id, milestone-num: milestone-num}
+            {
+                description: "",
+                amount: (/ (get budget job) (get milestones job)),
+                completed: true,
+                paid: false
+            }
+        )
+        (ok true)
+    )
+)
+
+;; #[allow(unchecked_data)]
+(define-public (release-milestone-payment (job-id uint) (milestone-num uint))
+    (let
+        ((job (unwrap! (map-get? jobs job-id) err-not-found))
+         (milestone (unwrap! (map-get? milestones {job-id: job-id, milestone-num: milestone-num}) err-not-found))
+         (worker (unwrap! (get assigned-to job) err-not-authorized)))
+        (asserts! (is-eq tx-sender (get poster job)) err-not-authorized)
+        (asserts! (get completed milestone) err-invalid-status)
+        (asserts! (not (get paid milestone)) err-invalid-status)
+        (try! (as-contract (stx-transfer? (get amount milestone) tx-sender worker)))
+        (map-set milestones {job-id: job-id, milestone-num: milestone-num}
+            (merge milestone {paid: true}))
+        (map-set jobs job-id
+            (merge job {completed-milestones: (+ (get completed-milestones job) u1)}))
+        (ok true)
+    )
+)
+
+(define-public (complete-job (job-id uint))
+    (let
+        ((job (unwrap! (map-get? jobs job-id) err-not-found)))
+        (asserts! (is-eq tx-sender (get poster job)) err-not-authorized)
+        (asserts! (is-eq (get completed-milestones job) (get milestones job)) err-invalid-status)
+        (map-set jobs job-id (merge job {status: "completed"}))
+        (ok true)
+    )
+)
