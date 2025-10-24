@@ -65,3 +65,103 @@
 (define-read-only (get-next-job-id)
     (var-get job-id-nonce)
 )
+
+;; Public functions
+;; #[allow(unchecked_data)]
+(define-public (create-job 
+    (title (string-ascii 100))
+    (description (string-ascii 500))
+    (budget uint)
+    (milestones-count uint))
+    (let
+        ((new-id (var-get job-id-nonce)))
+        (asserts! (> budget u0) err-insufficient-funds)
+        (try! (stx-transfer? budget tx-sender (as-contract tx-sender)))
+        (map-set jobs new-id
+            {
+                poster: tx-sender,
+                title: title,
+                description: description,
+                budget: budget,
+                milestones: milestones-count,
+                completed-milestones: u0,
+                assigned-to: none,
+                status: "open"
+            }
+        )
+        (var-set job-id-nonce (+ new-id u1))
+        (ok new-id)
+    )
+)
+
+;; #[allow(unchecked_data)]
+(define-public (apply-for-job (job-id uint) (proposal (string-ascii 500)))
+    (let
+        ((job (unwrap! (map-get? jobs job-id) err-not-found))
+         (new-app-id (var-get application-id-nonce)))
+        (asserts! (is-eq (get status job) "open") err-invalid-status)
+        (map-set applications new-app-id
+            {
+                job-id: job-id,
+                applicant: tx-sender,
+                proposal: proposal,
+                status: "pending",
+                timestamp: stacks-block-height
+            }
+        )
+        (var-set application-id-nonce (+ new-app-id u1))
+        (ok new-app-id)
+    )
+)
+
+;; #[allow(unchecked_data)]
+(define-public (accept-application (application-id uint))
+    (let
+        ((application (unwrap! (map-get? applications application-id) err-not-found))
+         (job (unwrap! (map-get? jobs (get job-id application)) err-not-found)))
+        (asserts! (is-eq tx-sender (get poster job)) err-not-authorized)
+        (asserts! (is-eq (get status job) "open") err-invalid-status)
+        (map-set jobs (get job-id application)
+            (merge job {assigned-to: (some (get applicant application)), status: "in-progress"}))
+        (map-set applications application-id
+            (merge application {status: "accepted"}))
+        (ok true)
+    )
+)
+
+;; Cancel job (only if not assigned yet)
+(define-public (cancel-job (job-id uint))
+    (let
+        ((job (unwrap! (map-get? jobs job-id) err-not-found)))
+        (asserts! (is-eq tx-sender (get poster job)) err-not-authorized)
+        (asserts! (is-eq (get status job) "open") err-invalid-status)
+        (try! (as-contract (stx-transfer? (get budget job) tx-sender (get poster job))))
+        (map-set jobs job-id (merge job {status: "cancelled"}))
+        (ok true)
+    )
+)
+
+;; Withdraw application
+(define-public (withdraw-application (application-id uint))
+    (let
+        ((application (unwrap! (map-get? applications application-id) err-not-found)))
+        (asserts! (is-eq tx-sender (get applicant application)) err-not-authorized)
+        (asserts! (is-eq (get status application) "pending") err-invalid-status)
+        (map-set applications application-id
+            (merge application {status: "withdrawn"}))
+        (ok true)
+    )
+)
+
+;; Reject application
+(define-public (reject-application (application-id uint))
+    (let
+        ((application (unwrap! (map-get? applications application-id) err-not-found))
+         (job (unwrap! (map-get? jobs (get job-id application)) err-not-found)))
+        (asserts! (is-eq tx-sender (get poster job)) err-not-authorized)
+        (asserts! (is-eq (get status application) "pending") err-invalid-status)
+        (map-set applications application-id
+            (merge application {status: "rejected"}))
+        (ok true)
+    )
+)
