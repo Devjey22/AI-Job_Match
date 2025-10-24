@@ -317,3 +317,108 @@
 (define-read-only (get-dispute (dispute-id uint))
     (map-get? disputes dispute-id)
 )
+
+;; User profile stats
+(define-map user-stats
+    principal
+    {
+        jobs-posted: uint,
+        jobs-completed: uint,
+        applications-made: uint,
+        total-earned: uint,
+        total-spent: uint
+    }
+)
+
+;; Update user stats (internal helper)
+(define-private (update-poster-stats (poster principal) (amount uint))
+    (let
+        ((stats (default-to 
+            {jobs-posted: u0, jobs-completed: u0, applications-made: u0, total-earned: u0, total-spent: u0}
+            (map-get? user-stats poster))))
+        (map-set user-stats poster
+            (merge stats {
+                jobs-posted: (+ (get jobs-posted stats) u1),
+                total-spent: (+ (get total-spent stats) amount)
+            }))
+        true
+    )
+)
+
+(define-private (update-worker-stats (worker principal) (amount uint))
+    (let
+        ((stats (default-to 
+            {jobs-posted: u0, jobs-completed: u0, applications-made: u0, total-earned: u0, total-spent: u0}
+            (map-get? user-stats worker))))
+        (map-set user-stats worker
+            (merge stats {
+                jobs-completed: (+ (get jobs-completed stats) u1),
+                total-earned: (+ (get total-earned stats) amount)
+            }))
+        true
+    )
+)
+
+;; Get user stats
+(define-read-only (get-user-stats (user principal))
+    (map-get? user-stats user)
+)
+
+;; Update job budget
+(define-public (update-job-budget (job-id uint) (additional-budget uint))
+    (let
+        ((job (unwrap! (map-get? jobs job-id) err-not-found)))
+        (asserts! (is-eq tx-sender (get poster job)) err-not-authorized)
+        (asserts! (or (is-eq (get status job) "open") 
+                      (is-eq (get status job) "in-progress")) err-invalid-status)
+        (try! (stx-transfer? additional-budget tx-sender (as-contract tx-sender)))
+        (map-set jobs job-id
+            (merge job {budget: (+ (get budget job) additional-budget)}))
+        (ok true)
+    )
+)
+
+;; Update job description
+(define-public (update-job-description (job-id uint) (new-description (string-ascii 500)))
+    (let
+        ((job (unwrap! (map-get? jobs job-id) err-not-found)))
+        (asserts! (is-eq tx-sender (get poster job)) err-not-authorized)
+        (asserts! (is-eq (get status job) "open") err-invalid-status)
+        (map-set jobs job-id
+            (merge job {description: new-description}))
+        (ok true)
+    )
+)
+
+;; Get application count for job
+(define-read-only (get-application-count)
+    (var-get application-id-nonce)
+)
+
+;; Get total jobs count
+(define-read-only (get-total-jobs)
+    (var-get job-id-nonce)
+)
+
+;; Emergency pause (owner only)
+(define-data-var contract-paused bool false)
+
+(define-public (pause-contract)
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (var-set contract-paused true)
+        (ok true)
+    )
+)
+
+(define-public (unpause-contract)
+    (begin
+        (asserts! (is-eq tx-sender contract-owner) err-owner-only)
+        (var-set contract-paused false)
+        (ok true)
+    )
+)
+
+(define-read-only (is-paused)
+    (var-get contract-paused)
+)
